@@ -1,0 +1,185 @@
+trigger: none
+# trigger:
+#   - main
+
+# pool: application_pool
+pool: Default
+
+# trigger:
+#   branches:
+#     include:
+#       - main
+#       - develop  
+
+name: "Application Deployment - Production Pipeline"
+
+variables:
+- group: sonar-creds
+
+stages:
+
+# -------------------------------
+# Stage 1: Static Code Analysis
+# # -------------------------------
+# - stage: StaticCodeAnalysis
+#   displayName: "Static Code Analysis (SonarQube)"
+#   jobs: 
+#   - job: SonarQubeAnalysis
+#     displayName: "Run SonarQube Analysis"
+#     steps:
+#     - task: PowerShell@2
+#       displayName: "Execute Sonar Scanner"
+#       inputs:
+#         targetType: 'inline'
+#         script: |
+#           sonar-scanner `
+#             -D sonar.host.url=http://localhost:9000 `
+#             -D sonar.token=$(SONAR_TOKEN) `
+#             -D sonar.projectKey=ToDo_application
+
+# -------------------------------
+# Stage 2: Software Composition Analysis
+# -------------------------------
+- stage: SoftwareCompositionAnalysis
+  displayName: "Dependency Vulnerability Scan"
+  jobs: 
+  - job: DependencyVulnerabilityScan
+    displayName: "Run Retire.js Scan"
+    steps: 
+    - task: PowerShell@2
+      displayName: "Install and Run Retire.js"
+      inputs:
+        targetType: 'inline'
+        script: |
+          npm install -g retire
+          npm install
+          retire --exitwith 0  # Continue even if vulnerabilities are found (non-blocking)
+
+# -------------------------------
+# Stage 3: Code Quality & Linting
+# -------------------------------
+- stage: CodeQualityChecks
+  displayName: "Code Quality Checks & Linting"
+  jobs:
+  - job: LintingChecks
+    displayName: "Run Multi-Language Linters"
+    steps:
+    
+    # JavaScript Linting using Biome
+    - task: PowerShell@2
+      continueOnError: true
+      displayName: "JavaScript Linting (Biome)"
+      inputs:
+        targetType: 'inline'
+        script: |
+          Invoke-WebRequest -Uri "https://github.com/biomejs/biome/releases/download/%40biomejs%2Fbiome%402.3.8/biome-win32-x64.exe" -OutFile "$(Agent.ToolsDirectory)/biome.exe"
+          $(Agent.ToolsDirectory)/biome.exe lint $(System.DefaultWorkingDirectory)/src/
+
+    # CSS Linting using Stylelint
+    - task: PowerShell@2
+      continueOnError: true
+      displayName: "CSS Linting (Stylelint)"  
+      inputs:
+        targetType: 'inline'
+        script: |
+          npm install -g stylelint
+          npm install -g stylelint-config-standard        
+          stylelint $(System.DefaultWorkingDirectory)/src --config stylelint.config.mjs
+
+    # YAML Linting
+    - task: PowerShell@2
+      continueOnError: true
+      displayName: "YAML Linting (yamllint)"    
+      inputs:
+        targetType: 'inline'
+        script: |
+          pip install --user yamllint
+          yamllint $(System.DefaultWorkingDirectory)
+
+    # Markdown Linting
+    - task: PowerShell@2
+      continueOnError: true
+      displayName: "Markdown Linting (markdownlint)"      
+      inputs:
+        targetType: 'inline'
+        script: |
+          npm install -g markdownlint-cli      
+          markdownlint $(System.DefaultWorkingDirectory)/
+
+# -------------------------------
+# Stage 4: Build & Package Application
+# -------------------------------
+- stage: BuildAndPackage
+  displayName: "Build & Artifact Packaging"
+  jobs:
+  - job: ApplicationBuild
+    displayName: "Build Application"
+    steps:
+
+    # Setup Node.js environment
+    - task: NodeTool@0
+      displayName: "Setup Node.js"
+      inputs:
+        versionSource: 'spec'
+        versionSpec: '16.x'
+
+    # Install dependencies
+    - task: PowerShell@2
+      displayName: "Install NPM Dependencies"
+      inputs:
+        targetType: 'inline'
+        script: 'npm install'
+
+    # Build the application
+    - task: PowerShell@2
+      displayName: "Run Build"
+      inputs:
+        targetType: 'inline'
+        script: 'npm run build'
+
+    # Publish artifacts for deployment
+    - task: PublishPipelineArtifact@1
+      displayName: "Publish Build Artifacts"
+      inputs:
+        targetPath: '$(System.DefaultWorkingDirectory)/build/'
+        artifact: 'todo-ui'
+        publishLocation: 'pipeline'
+
+# -------------------------------
+# Stage 5: Deploy to Production
+# -------------------------------
+- stage: DeployToProduction
+  condition: eq(variables['Build.SourceBranch'], 'refs/heads/main')  # Deploy only from main branch
+  displayName: "Deploy to Production Server"
+  jobs:
+  - job: deploy
+    displayName: "Deploy Application"
+    steps:
+
+    # Download build artifact from pipeline
+    - task: DownloadPipelineArtifact@2
+      displayName: "Download Build Artifact"
+      inputs:
+        buildType: 'current'
+        artifactName: 'todo-ui'
+        targetPath: '$(System.DefaultWorkingDirectory)/build_artifacts'
+
+    # Copy artifacts to production server via SSH
+    - task: CopyFilesOverSSH@0
+      displayName: "Copy Files to Production Server"
+      inputs:
+        sshEndpoint: 'ssh'
+        sourceFolder: '$(System.DefaultWorkingDirectory)/build_artifacts'
+        contents: '**'
+        targetFolder: '/home/azureuser/todo-app'
+        cleanTargetFolder: true
+        readyTimeout: '20000'
+
+    # Move files to web server directory
+    - task: SSH@0
+      displayName: "Move Artifacts to Web Server Directory"
+      inputs:
+        sshEndpoint: 'ssh'
+        runOptions: 'commands'
+        commands: 'sudo cp -r /home/azureuser/todo-app/* /var/www/html/'
+        readyTimeout: '20000'

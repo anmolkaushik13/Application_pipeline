@@ -1,0 +1,177 @@
+trigger: none
+
+pool: Default
+
+name: Application Deployment By Deployment
+
+stages:
+  # ----------------------------------
+  # Stage 1: Static Code Analysis (SAST)
+  # ----------------------------------
+  - stage: StaticCodeAnalysis
+    displayName: Static Code Analysis
+    jobs:
+      - job: SASTScanning
+        continueOnError: true
+        displayName: SAST Job Scanning
+        steps:
+          - task: PowerShell@2
+            displayName: Run Sonar Scanner
+            inputs:
+              targetType: inline
+              script: |
+                sonar-scanner `
+                  -D sonar.host.url=http://localhost:9000 `
+                  -D sonar.token=sqp_eca497130ad196fae0b7b55e046fb9211a6f76a0 `
+                  -D sonar.projectKey=ToDo_application
+
+  # ----------------------------------
+  # Stage 2: Software Composition Analysis (SCA)
+  # ----------------------------------
+  - stage: SoftwareCompositionAnalysis
+    displayName: SCA Scanning
+    dependsOn: StaticCodeAnalysis
+    jobs:
+      - job: SCAScanning
+        displayName: SCA Job Scanning
+        steps:
+          - task: NodeTool@0
+            displayName: Use Node.js 18
+            inputs:
+              versionSource: spec
+              versionSpec: '18'
+
+          - task: PowerShell@2
+            displayName: Run Retire.js
+            inputs:
+              targetType: inline
+              script: |
+                npm install -g retire
+                retire --path . --outputformat json --outputpath retire-report.json --severity high
+
+          - task: PublishBuildArtifacts@1
+            displayName: Publish Retire.js Report
+            inputs:
+              PathtoPublish: 'retire-report.json'
+              ArtifactName: 'retirejs-report'
+              publishLocation: Container
+
+  # ----------------------------------
+  # Stage 3: Linting
+  # ----------------------------------
+  - stage: LintingStage
+    displayName: Linting on Syntax
+    dependsOn: SoftwareCompositionAnalysis
+    jobs:
+      - job: LintingJob
+        displayName: Linting Job
+        steps:
+
+          # ----------------------------
+          # Biome Lint
+          # ----------------------------
+          - task: PowerShell@2
+            displayName: Install Biome & Run
+            inputs:
+              targetType: inline
+              script: |
+                npm install --save-dev biome
+                npx biome check . --write --output-format json --output-file biome-report.json
+
+          # ----------------------------
+          # Markdown Lint
+          # ----------------------------
+          - task: PowerShell@2
+            continueOnError: true
+            displayName: Markdown Linting (markdownlint)
+            inputs:
+              targetType: inline
+              script: |
+                npm install -g markdownlint-cli
+                markdownlint $(System.DefaultWorkingDirectory)/
+
+          # ----------------------------
+          # YAML Lint
+          # ----------------------------
+          - task: PowerShell@2
+            continueOnError: true
+            displayName: YAML Linting (yamllint)
+            inputs:
+              targetType: inline
+              script: |
+                pip install --user yamllint
+                yamllint $(System.DefaultWorkingDirectory)
+
+  # ----------------------------------
+  # Stage 4: Build Artifact
+  # ----------------------------------
+  - stage: BuildArtifact
+    displayName: Build Artifact
+    dependsOn: LintingStage
+    jobs:
+      - job: ApplicationBuild
+        displayName: Application Build
+        steps:
+          - task: NodeTool@0
+            displayName: Use Node.js 16
+            inputs:
+              versionSource: spec
+              versionSpec: '16.x'
+
+          - task: PowerShell@2
+            displayName: Install npm dependencies
+            inputs:
+              targetType: inline
+              script: npm install
+
+          - task: PowerShell@2
+            displayName: Build Application
+            inputs:
+              targetType: inline
+              script: npm run build
+
+          - task: PublishPipelineArtifact@1
+            displayName: Publish Build Artifact
+            inputs:
+              targetPath: '$(System.DefaultWorkingDirectory)/build/'
+              artifact: 'todo_ui'
+              publishLocation: pipeline
+
+  # ----------------------------------
+  # Stage 5: Deploy Artifact
+  # ----------------------------------
+  - stage: DeployArtifact
+    dependsOn: BuildArtifact
+    displayName: Deploy Artifact
+    jobs:
+    - deployment:
+      displayName: Deploy ToDo app
+      environment:
+        name: application-f-vm
+        resourceName: application-f-vm
+        resourceType: virtualMachine
+      strategy:
+        runOnce:
+          deploy:
+            steps:
+              # - task: DownloadPipelineArtifact@2
+              #   inputs:
+              #     buildType: 'current'
+              #     artifactName: 'todo_ui'
+              #     targetPath: '$(Pipeline.Workspace)'
+              - task: DownloadPipelineArtifact@2
+                inputs:
+                  buildType: 'specific'
+                  project: 'c8ccdf44-4203-4b57-9284-26fff57fd2a9'
+                  definition: '24'
+                  buildVersionToDownload: 'specific'
+                  pipelineId: '237'
+                  artifactName: 'todo_ui'
+                  targetPath: '$(Pipeline.Workspace)'
+
+              - task: Bash@3
+                inputs:
+                  targetType: 'inline'
+                  script: |
+                    sudo rm -rf /var/www/html/*
+                    sudo cp -r $(Pipeline.Workspace)/todo_ui/* /var/www/html/

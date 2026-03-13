@@ -1,0 +1,129 @@
+trigger: none
+
+pool: Default
+
+name: ToDoInfra_Pipeline
+
+stages:
+  - stage: ScanningStage
+    displayName: 'Scanning: SonarQube Scanning'
+    jobs:
+      - job: ScanningJob
+        displayName: 'Scanning Job'
+        steps:
+          - task: SonarQubePrepare@8
+            inputs:
+              SonarQube: 'pipeline'
+              scannerMode: 'cli'
+              configMode: 'manual'
+              cliProjectKey: 'pipeline_project'
+              cliProjectName: 'pipeline_project'
+              cliSources: '.'
+          - task: SonarQubeAnalyze@8
+            inputs:
+              jdkversion: 'JAVA_HOME_17_X64'
+
+          - task: SonarQubePublish@8
+            inputs:
+              pollingTimeoutSec: '300'
+
+  - stage: SCAScanning
+    displayName: 'Software Composition Analysis'
+    jobs:
+      - job: scanningjob
+        continueOnError: true
+        steps:
+        - task: trivy@2
+          inputs:
+            version: 'latest'
+            type: 'filesystem'
+            target: '.'
+            scanners: 'vuln'
+            severities: 'HIGH'
+            reports: 'html'
+            publish: true
+
+  - stage: Linting
+    displayName: 'Linting Stage'
+    jobs:
+      - job: Lintingjob
+        steps:
+          - task: NodeTool@0
+            displayName: 'Node install'
+            inputs:
+              versionSource: 'spec'
+              versionSpec: '18.x'
+
+          - task: UsePythonVersion@0
+            displayName: 'Python install'
+            inputs:
+              versionSpec: '3.x'
+              addToPath: true
+              architecture: 'x64'
+
+          - task: PowerShell@2
+            displayName: 'Run Yamllint'
+            continueOnError: true
+            inputs:
+              targetType: 'inline'
+              script: |
+                pip install yamllint
+                yamllint .
+
+          - task: PowerShell@2
+            displayName: 'Run MarkDownLint'
+            continueOnError: true
+            inputs:
+              targetType: 'inline'
+              script: |
+                npm install -g markdownlint-cli
+                markdownlint "**/*.md"
+
+          - task: PowerShell@2
+            continueOnError: true
+            inputs:
+              targetType: 'inline'
+              script: |
+                npm install -g @biomejs/biome
+                biome lint .
+
+  - stage: Build
+    displayName: 'Application Build'
+    dependsOn: Linting
+    jobs:
+      - job: BuildJob
+        steps:
+          - task: PowerShell@2
+            inputs:
+              targetType: 'inline'
+              script: 'npm install'
+          
+          - task: PowerShell@2
+            inputs:
+              targetType: 'inline'
+              script: 'npm run build'
+
+  - stage: PublishStage
+    displayName: 'Application Publish'
+    dependsOn: Build
+    jobs:
+      - job: Publishjob
+        steps:
+          - task: PublishPipelineArtifact@1
+            inputs:
+              targetPath: '$(System.DefaultWorkingDirectory)'
+              artifact: 'application_artifact'
+              publishLocation: 'pipeline'
+
+  # - stage: DeployStage
+  #   displayName: 'Deploy Application'
+  #   dependsOn: PublishStage
+  #   jobs:
+  #     - job: Deployjob
+  #       steps:
+  #         - task: DownloadBuildArtifacts@1
+  #           inputs:
+  #             buildType: 'current'
+  #             downloadType: 'single'
+  #             artifactName: 'application_artifact'
+  #             downloadPath: '$(System.DefaultWorkingDirectory)/build'

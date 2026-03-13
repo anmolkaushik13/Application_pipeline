@@ -1,0 +1,32 @@
+trigger:
+  - develop
+
+pool: Default
+
+stages:
+- stage: LintingStage
+  displayName: Linting for Code Syntax Correction
+  jobs:
+    - deployment: string
+      continueOnError: string
+      environment: 
+        name: dev-toddoapi
+        resourceType: virtualMachine
+      strategy:
+        runOnce:
+          deploy:
+            steps:
+              - task: DownloadPipelineArtifact@2
+                inputs:
+                  buildType: 'current'
+                  artifactName: 'todoapi_artifacts'
+                  targetPath: '$(Pipeline.Workspace)'
+
+              - task: Bash@3
+                inputs:
+                  targetType: 'inline'
+                  script: |
+                    sudo systemctl stop uvicorn
+                    rm /home/azureuser/todoapi/app.py
+                    cp $(Pipeline.Workspace)/app.py  /home/azureuser/todoapi/app.py
+                    sudo systemctl start uvicorn

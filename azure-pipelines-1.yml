@@ -1,0 +1,157 @@
+# ---------------------------
+# Azure DevOps Production Pipeline
+# ---------------------------
+
+trigger: none
+
+parameters:
+  - name: environment
+    type: string
+    default: 'production'
+    values:
+      - production
+      - staging
+
+variables:
+  # Node & Python versions
+  nodeVersion: '20.x'
+  pythonVersion: '3.x'
+  javaVersion: 'JAVA_HOME_17_X64'
+  artifactName: 'appartifact'
+  sonarQubeService: 'pipeline'
+  sonarProjectKey: 'pipeline_project'
+  sonarProjectName: 'pipeline_sonar_project'
+  buildDir: '$(System.DefaultWorkingDirectory)/build'
+
+pool:
+  name: 'application_pool'
+
+stages:
+
+# ---------------------------
+# Stage 1: Security Scan (SonarQube)
+# ---------------------------
+- stage: SecurityScan
+  displayName: 'Stage 1: SonarQube Security Scan'
+  jobs:
+    - job: SonarQube
+      displayName: 'SonarQube Analysis'
+      steps:
+        - task: SonarQubePrepare@8
+          displayName: 'Prepare SonarQube Scan'
+          inputs:
+            SonarQube: '${{ variables.sonarQubeService }}'
+            scannerMode: 'cli'
+            configMode: 'manual'
+            cliProjectKey: '${{ variables.sonarProjectKey }}'
+            cliProjectName: '${{ variables.sonarProjectName }}'
+            cliSources: '.'
+
+        - task: SonarQubeAnalyze@8
+          displayName: 'Analyze Project with SonarQube'
+          inputs:
+            jdkversion: '${{ variables.javaVersion }}'
+
+        - task: SonarQubePublish@8
+          displayName: 'Publish SonarQube Results'
+          inputs:
+            pollingTimeoutSec: '300'
+
+# ---------------------------
+# Stage 2: Linting
+# ---------------------------
+- stage: Linting
+  displayName: 'Stage 2: Code Linting'
+  dependsOn: SecurityScan
+  jobs:
+    - job: LintJob
+      displayName: 'Run Linters'
+      steps:
+        - task: NodeTool@0
+          displayName: 'Install Node.js'
+          inputs:
+            versionSource: 'spec'
+            versionSpec: '${{ variables.nodeVersion }}'
+
+        - task: UsePythonVersion@0
+          displayName: 'Set Python Version'
+          inputs:
+            versionSpec: '${{ variables.pythonVersion }}'
+            addToPath: true
+            architecture: 'x64'
+
+        - script: |
+            npm install -g @biomejs/biome markdownlint-cli
+            biome check .
+          displayName: 'Lint JavaScript / TypeScript (Biome)'
+          continueOnError: true
+
+        - script: |
+            pip install yamllint
+            yamllint .
+          displayName: 'Lint YAML Files'
+          continueOnError: true
+
+        - script: |
+            markdownlint "**/*.md"
+          displayName: 'Lint Markdown Files'
+          continueOnError: true
+
+# ---------------------------
+# Stage 3: Build & Test
+# ---------------------------
+- stage: Build
+  displayName: 'Stage 3: Build & Test'
+  dependsOn: Linting
+  jobs:
+    - job: BuildJob
+      displayName: 'Install, Build & Test'
+      steps:
+        - script: |
+            npm install
+          displayName: 'Install Project Dependencies'
+
+        - script: |
+            npm run build
+          displayName: 'Build Project'
+
+# ---------------------------
+# Stage 4: Publish Artifacts
+# ---------------------------
+- stage: Publish
+  displayName: 'Stage 4: Publish Artifacts'
+  dependsOn: Build
+  jobs:
+    - job: PublishJob
+      displayName: 'Publish Artifacts'
+      steps:
+        - task: PublishPipelineArtifact@1
+          displayName: 'Publish Build Artifact'
+          inputs:
+            targetPath: '$(System.DefaultWorkingDirectory)'
+            artifact: '${{ variables.artifactName }}'
+            publishLocation: 'pipeline'
+
+        - task: DownloadBuildArtifacts@1
+          displayName: 'Download Build Artifact for Deployment'
+          inputs:
+            buildType: 'current'
+            downloadType: 'single'
+            artifactName: '${{ variables.artifactName }}'
+            downloadPath: '${{ variables.buildDir }}'
+
+# ---------------------------
+# Stage 5: Deployment (Conditional)
+# ---------------------------
+- stage: Deploy
+  displayName: 'Stage 5: Deploy to Production'
+  dependsOn: Publish
+  condition: eq('${{ parameters.environment }}', 'production')
+  jobs:
+    - job: DeployJob
+      displayName: 'Deploy Application'
+      steps:
+        - script: |
+            echo "Deploying application to Production environment..."
+            # Add your deployment commands here, e.g., Azure Web App, Kubernetes, etc.
+          displayName: 'Deploy Step'

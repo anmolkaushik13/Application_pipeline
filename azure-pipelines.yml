@@ -1,0 +1,101 @@
+trigger: none
+
+pool: application_pool
+
+steps:
+# ---------------------
+# 1. Security / SonarQube Server Scan
+# ---------------------
+
+- task: SonarQubePrepare@8
+  displayName: 'SonarQube: Prepare Scan'
+  inputs:
+    SonarQube: 'pipeline'
+    scannerMode: 'cli'
+    configMode: 'manual'
+    cliProjectKey: 'pipeline_project'
+    cliProjectName: 'pipeline_sonar_project'
+    cliSources: '.'
+
+- task: SonarQubeAnalyze@8
+  displayName: 'SonarQube: Analyze'
+  inputs:
+    jdkversion: 'JAVA_HOME_17_X64'
+
+- task: SonarQubePublish@8
+  displayName: 'SonarQube: Publish Results'
+  inputs:
+    pollingTimeoutSec: '300'
+
+# ---------------------
+# 2. Linting
+# ---------------------
+
+- task: NodeTool@0
+  displayName: 'Install Node.js'
+  inputs:
+    versionSource: 'spec'
+    versionSpec: '20.x'
+
+- task: UsePythonVersion@0
+  displayName: 'Set Python Version'
+  inputs:
+    versionSpec: '3.x'
+    addToPath: true
+    architecture: 'x64'
+
+- task: CmdLine@2
+  displayName: 'Lint: Biome Check'
+  inputs:
+    script: |
+      npm install -g @biomejs/biome markdownlint-cli
+      biome check .
+  continueOnError: true
+
+- task: CmdLine@2
+  displayName: 'Lint: YAML Files'
+  inputs:
+    script: |
+      pip install yamllint
+      yamllint .
+  continueOnError: true
+
+- task: CmdLine@2
+  displayName: 'Lint: Markdown Files'
+  inputs:
+    script: |
+      markdownlint "**/*.md"
+  continueOnError: true
+
+# ---------------------
+# 3. Testing & Build
+# ---------------------
+
+- script: |
+    npm install
+  displayName: 'Install Project Dependencies'
+
+- script: |
+    npm run build
+  displayName: 'Build Project'
+
+# ---------------------
+# 4. publish Artifacts
+# ---------------------
+
+- task: PublishPipelineArtifact@1
+  displayName: 'Publish Build Artifact'
+  inputs:
+    targetPath: '$(System.DefaultWorkingDirectory)'
+    artifact: 'appartifact'
+    publishLocation: 'pipeline'
+
+- task: DownloadBuildArtifacts@1
+  displayName: 'Download Build Artifact'
+  inputs:
+    buildType: 'current'
+    downloadType: 'single'
+    artifactName: 'appartifact'
+    downloadPath: '$(System.DefaultWorkingDirectory)/build'
+
+
